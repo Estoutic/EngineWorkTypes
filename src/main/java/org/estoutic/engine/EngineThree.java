@@ -4,77 +4,103 @@ import org.estoutic.engine.interfaces.EngineInterface;
 import org.jfree.data.xy.XYSeries;
 import org.jfree.data.xy.XYSeriesCollection;
 
+import static org.estoutic.engine.EngineConstants.ENGINE_LOSS_FACTOR;
+import static org.estoutic.engine.EngineConstants.ENGINE_POWER;
+import static org.estoutic.simulation.SimulationConstants.*;
+
+/**
+ * Двигатель в режиме S3 (повторно-кратковременный режим работы).
+ * Режим характеризуется чередованием периодов работы под нагрузкой и периодов остановки.
+ * Температура двигателя не достигает установившегося значения ни при работе, ни при паузах.
+ */
 public class EngineThree extends Engine implements EngineInterface {
 
-    private Double cycleTime;
-    private final double durationWorkTime = 0.4;
+    private static final double WORK_TIME_HOURS = 50.0;
+    private static final double WORK_TIME_SECONDS = WORK_TIME_HOURS * 60.0;
 
+    private final double cycleTime;
+
+    /**
+     * Создает экземпляр двигателя в режиме S3.
+     */
     public EngineThree() {
-        this.engineWorkTime = 50.0 * 60.0;
-        this.cycleTime = engineWorkTime / 5;
+        super(WORK_TIME_SECONDS);
+        this.cycleTime = getEngineWorkTime() / S3_NUMBER_OF_CYCLES;
     }
 
     @Override
     public XYSeriesCollection getDataset() {
         XYSeriesCollection dataset = new XYSeriesCollection();
-        XYSeries heatingSeries = new XYSeries("S3");
+        XYSeries series = new XYSeries("S3");
 
-        double heatingTime = cycleTime * durationWorkTime; // 240 сек (4 мин)
-        double coolingTime = cycleTime * (1 - durationWorkTime); // 360 сек (6 мин)
+        double heatingTime = cycleTime * S3_DUTY_CYCLE_RATIO;
+        double coolingTime = cycleTime * (1 - S3_DUTY_CYCLE_RATIO);
 
-        double currentTemp = 40.0; // Начинаем с температуры среды
-        final double envTemp = 40.0;
+        double currentTemp = ENVIRONMENT_TEMP_STANDARD;
 
-        int numCycles = 5; // 5 циклов по 10 минут
-
-        for (int cycle = 0; cycle < numCycles; cycle++) {
+        for (int cycle = 0; cycle < S3_NUMBER_OF_CYCLES; cycle++) {
             double cycleStartTime = cycle * cycleTime;
 
-            // НАГРЕВ (4 минуты)
+            // Фаза нагрева (работа двигателя)
             double tempAtEndOfHeating = currentTemp;
-            for (double t = 0; t <= heatingTime; t += 10) {
+            for (double t = 0; t <= heatingTime; t += TIME_STEP_SECONDS) {
                 double absoluteTime = cycleStartTime + t;
-                double temp = getEngineTemperatureTransientEquation(t, currentTemp, envTemp);
-                heatingSeries.add(absoluteTime, temp);
+                double temp = getEngineTemperatureTransientEquation(
+                        t,
+                        currentTemp,
+                        ENVIRONMENT_TEMP_STANDARD
+                );
+                series.add(absoluteTime, temp);
                 tempAtEndOfHeating = temp;
             }
 
-            for (double t = 10; t <= coolingTime; t += 10) {
+            // Фаза охлаждения (остановка двигателя)
+            for (double t = TIME_STEP_SECONDS; t <= coolingTime; t += TIME_STEP_SECONDS) {
                 double absoluteTime = cycleStartTime + heatingTime + t;
-                double temp = getStopEngineTemperatureTransientEquation(t, tempAtEndOfHeating, envTemp);
-                heatingSeries.add(absoluteTime, temp);
+                double temp = getStopEngineTemperatureTransientEquation(
+                        t,
+                        tempAtEndOfHeating,
+                        ENVIRONMENT_TEMP_STANDARD
+                );
+                series.add(absoluteTime, temp);
 
-                if (Math.abs(t - coolingTime) < 5) {
+                // Запоминаем температуру на конец цикла для следующего цикла
+                if (Math.abs(t - coolingTime) < TIME_STEP_SECONDS / 2) {
                     currentTemp = temp;
                 }
             }
         }
 
-        dataset.addSeries(heatingSeries);
+        dataset.addSeries(series);
         return dataset;
     }
 
-    
     @Override
-    double getUsefulPower() {
-//        double Tn = getHeatingTimeConstant(); // T_n
-        double denominatorPart = Math.sqrt(getPowerOnTime() / (getPowerOnTime() +
-                (1 + ENGINE_LOSS_FACTOR) * (1 - getPowerOnTime())));
-//        double expTerm = Math.exp(-this.engineWorkTime / Tn);
-//        double sqrtPart = Math.sqrt(((1 + ENGINE_LOSS_FACTOR) / (1 - expTerm) - ENGINE_LOSS_FACTOR));
+    public double getUsefulPower() {
+        // Формула для расчета полезной мощности в режиме S3
+        double dutyCycle = S3_DUTY_CYCLE_RATIO;
+        double denominatorPart = Math.sqrt(
+                dutyCycle / (dutyCycle + (1 + ENGINE_LOSS_FACTOR) * (1 - dutyCycle))
+        );
         return ENGINE_POWER / denominatorPart;
     }
 
-    public double getPowerOnTime() {
-
-        return engineWorkTime / (engineWorkTime * (cycleTime * durationWorkTime));
+    /**
+     * Вычисляет продолжительность включения (ПВ) для режима S3.
+     * ПВ = (время работы) / (время работы + время паузы)
+     *
+     * @return Продолжительность включения в процентах (0-100)
+     */
+    public double getDutyCyclePercentage() {
+        return S3_DUTY_CYCLE_RATIO * 100;
     }
 
-    private double getStopEngineTemperatureTransientEquation(double timeSinceStop, double initialTemp, double envTemp) {
-        double Tn = getHeatingTimeConstant();
-        double expTerm = Math.exp(-timeSinceStop / Tn);
-
-        // T(t) = T_окр + (T_начальная - T_окр) × e^(-t/T_n)
-        return envTemp + (initialTemp - envTemp) * expTerm;
+    /**
+     * Получить длительность одного цикла работы.
+     *
+     * @return Длительность цикла в секундах
+     */
+    public double getCycleTime() {
+        return cycleTime;
     }
 }
